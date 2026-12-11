@@ -157,12 +157,12 @@ Shader "AudioLink/Amplify/AudioReactiveSurface"
 		}
 		ENDCG
 
-
+		Pass { Tags { "LightMode"="DepthOnly"} }
 		Pass
 		{
 
 			Name "ForwardBase"
-			Tags { "LightMode"="ForwardBase" }
+			Tags { "LightMode"="UniversalForward" }
 
 			Blend One Zero
 

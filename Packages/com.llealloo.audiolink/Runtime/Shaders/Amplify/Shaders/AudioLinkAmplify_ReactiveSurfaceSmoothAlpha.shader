@@ -157,7 +157,7 @@ Shader "AudioLink/Amplify/AudioReactiveSurface_SmoothAlpha"
 		}
 		ENDCG
 
-
+		Pass { Tags { "LightMode"="DepthOnly"} }
 		Pass
 		{
 

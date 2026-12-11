@@ -30,11 +30,11 @@ Shader "AudioLink/Amplify/AudioLinkAmplify_FilteredVU"
 		Offset 0 , 0
 		
 		
-		
+		Pass { Tags { "LightMode"="DepthOnly"} }
 		Pass
 		{
 			Name "Unlit"
-			Tags { "LightMode"="ForwardBase" }
+			Tags { "LightMode"="UniversalForward" }
 			CGPROGRAM
 
 			

@@ -1,8 +1,53 @@
 [![Discord - AudioLink Discord](https://img.shields.io/badge/Discord-AudioLink_Discord-7289da?logo=discord&logoColor=7289da)](https://discord.gg/V6yN8dzEad) [![Website - AudioLink Website](https://img.shields.io/badge/Website-AudioLink_Website-7289da)](https://audiolink.dev/)
 
-# AudioLink
+# AudioLink for Altspace
 
-## Audio Reactive prefabs for Unity, compatible with VRChat, ChilloutVR and [PoligonVR](https://github.com/TekkyNeko/pvr-audiolink)!
+> [!WARNING]
+> **Work in Progress:** This fork is an early, experimental port of [AudioLink](https://github.com/llealloo/audiolink) for **Altspace / Banter** using **Unity 6 (URP)**, the **Creator SDK**, and **Unity Visual Scripting**. Core audio-reactive shader output (`_AudioTexture`) is working, but several features are incomplete or behave differently from upstream AudioLink.
+
+## Current Status & Known Limitations
+- **Work in progress** — expect breaking changes and rough edges as development continues.
+- **Control UI / movable tablet not working yet** — the `AudioLinkController` UI and movable controller tablet have not been ported to Visual Scripting / Altspace interaction yet.
+- **Global audio capture (video player + voice chat)** — audio data is currently captured from the scene's `AudioListener` via `BS.VisualScripting.AudioListenerSpectrumData`. Because this reads the mixed listener output, AudioLink currently picks up **both** the in-world video player (e.g., Fire-V-Player) **and** other people speaking in the world.
+- **Synthesized waveform pass** — because the Visual Scripting node exposes FFT spectrum data rather than raw time-domain PCM samples, `AudioLink.shader` maps spectrum bins directly in `Pass1DFT` and synthesizes an approximate waveform in `Pass2WaveformData`.
+- **No third-party custom shaders bundled** — this repository only includes AudioLink's built-in shaders/materials. Any URP-compatible shader that supports AudioLink's global `_AudioTexture` can be imported separately into your project.
+
+## How the Altspace Port Works
+Instead of C# / UdonSharp `AudioSource.GetOutputData`, this port drives AudioLink using Unity Visual Scripting and a modified `AudioLink.shader`:
+1. **Visual Scripting Graph (`AudioLink.asset`)**:
+   - On `Start`, publishes `rt_AudioLink` globally via `Shader.SetGlobalTexture("_AudioTexture", audioRenderTexture)`.
+   - On `Update`, reads 1024-bin Blackman-Harris FFT spectrum data via `BS.VisualScripting.AudioListenerSpectrumData` and pushes it into `mat_AudioLink` (`_Samples0L`–`_Samples3R`).
+2. **Modified AudioLink Shader (`Packages/com.llealloo.audiolink/Runtime/Shaders/AudioLink.shader`)**:
+   - `Pass1DFT` reads FFT spectrum bins directly from `_Samples0L` and maps them into AudioLink's logarithmic note bands.
+   - `Pass2WaveformData` uses additive sine synthesis (`SynthesizeWave`) from the spectrum bins so waveform-based shaders remain reactive.
+3. **Realtime CustomRenderTexture & URP Updates**:
+   - `rt_AudioLink.asset` uses `Realtime` update mode so the texture updates every frame without a C# script calling `Update()`.
+   - Built-in AudioLink materials and Amplify demo shaders are updated for Unity 6 URP (`_UNIVERSAL_RENDER_PIPELINE`, `UniversalForward` + `DepthOnly`).
+
+## Requirements & Getting Started (Altspace)
+- **Unity:** `6000.4.4f1` (Universal Render Pipeline `17.4.0`)
+- **Packages:** `com.sidequest.creator-sdk` (`4.0.25`), `com.unity.visualscripting` (`1.9.11`)
+
+### Opening the Altspace Project
+1. Clone this repository.
+2. Open the **`AudioLinkAltspaceUnityProject`** folder in Unity `6000.4.4f1`.
+   - Its `Packages/manifest.json` references `../Packages/com.llealloo.audiolink` directly, so package updates stay in sync.
+3. Open one of the included demo scenes:
+   - `Assets/AudioLinkForAltspace-v0.2/AudioLink_fire-v-player.unity` — Demo scene wired with a Fire-V-Player snippet (`Assets/WebRoot/index.html`) and built-in AudioLink demo quads.
+   - `Assets/AudioLinkForAltspace-v0.1-alpha/AudioLinkDEMO.unity` — Standalone local `AudioSource` demo scene with Visual Scripting play/pause buttons.
+
+### Adding AudioLink to Your Own Altspace Scene
+1. Copy or add the `AudioLinkHandler` GameObject from the demo scene into your scene.
+2. Make sure its `ScriptMachine` uses `AudioLink.asset` and its Object Variables are assigned:
+   - `audioMaterial` -> `Packages/com.llealloo.audiolink/Runtime/Materials/mat_AudioLink.mat`
+   - `audioRenderTexture` -> `Packages/com.llealloo.audiolink/Runtime/RenderTextures/rt_AudioLink.asset`
+3. Use any built-in AudioLink URP material or your own URP AudioLink-compatible shader reading `_AudioTexture`.
+
+---
+
+## Upstream AudioLink
+
+### Audio Reactive prefabs for Unity, compatible with VRChat, ChilloutVR and [PoligonVR](https://github.com/TekkyNeko/pvr-audiolink)!
 
 AudioLink is a system that analyzes and processes in-world audio into many different highly reactive data streams and exposes the data to Scripts and Shaders. 
 

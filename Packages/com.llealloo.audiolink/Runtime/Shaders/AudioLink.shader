@@ -165,35 +165,52 @@ Shader "AudioLink/Internal/AudioLink"
 
                 int note = coordinateLocal.y * AUDIOLINK_WIDTH + coordinateLocal.x;
                 float4 last = AudioLinkGetSelfPixelData(coordinateGlobal);
-                float2 amplitude = 0.;
-                float phase = 0;
-                float phaseDelta = pow(2, (note)/((float)AUDIOLINK_EXPBINS));
-                phaseDelta = ((phaseDelta * AUDIOLINK_BOTTOM_FREQUENCY) / AUDIOLINK_SPS) * UNITY_TWO_PI * 2.; // 2 here because we're at 24kSPS
-                phase = -phaseDelta * AUDIOLINK_SAMPHIST/2;     // Align phase so 0 phase is center of window.
 
-                // DFT Window
-                float halfWindowSize = AUDIOLINK_DFT_Q / (phaseDelta / UNITY_TWO_PI);
-                int windowRange = floor(halfWindowSize) + 1;
-                float totalWindow = 0;
-
-                // For ??? reason, this is faster than doing a clever indexing which only searches the space that will be used.
-                uint idx;
-                for(idx = 0; idx < AUDIOLINK_SAMPHIST / 2; idx++)
+                float incomingGain = 1.0 / clamp(_SourceVolume, 0.001, 1.0);
+                if (_Autogain)
                 {
-                    // XXX TODO: Try better windows, this is just a triangle.
-                    float window = max(0, halfWindowSize - abs(idx - (AUDIOLINK_SAMPHIST / 2 - halfWindowSize)));
-                    float af = AudioLinkGetSelfPixelData(ALPASS_WAVEFORM + uint2(idx % AUDIOLINK_WIDTH, idx / AUDIOLINK_WIDTH)).x;
-
-                    // Sin and cosine components to convolve.
-                    float2 sinCos; sincos(phase, sinCos.x, sinCos.y);
-
-                    // Step through, one sample at a time, multiplying the sin and cos values by the incoming signal.
-                    amplitude += sinCos * af * window;
-                    totalWindow += window;
-                    phase += phaseDelta;
+                    float4 lastAutoGain = AudioLinkGetSelfPixelData(ALPASS_GENERALVU + int2(11, 0));
+                    incomingGain *= 1.0 / (lastAutoGain.x + _AutogainDerate);
                 }
-                float magPhase = atan2(amplitude.y, amplitude.x);
-                float mag = (length(amplitude) / totalWindow) * AUDIOLINK_BASE_AMPLITUDE * _Gain;
+
+                float freq = AUDIOLINK_BOTTOM_FREQUENCY * exp2((float)note / (float)AUDIOLINK_EXPBINS);
+                float binCenter = freq / (24000.0 / 1024.0);
+                float bLow = binCenter * 0.971532;
+                float bHigh = binCenter * 1.029302;
+                int i0 = clamp((int)floor(bLow), 0, 1021);
+                int i1 = clamp((int)ceil(bHigh), i0 + 1, 1022);
+
+                float specMag = 0.0;
+                if (i1 - i0 <= 2)
+                {
+                    int bIdx = clamp((int)floor(binCenter), 0, 1021);
+                    float f = frac(binCenter);
+                    float s0 = (bIdx == 0) ? (_Samples0L[0] * 0.4) : _Samples0L[bIdx];
+                    float s1 = _Samples0L[bIdx + 1];
+                    specMag = lerp(s0, s1, smoothstep(0.0, 1.0, f));
+                    if (note < 24)
+                    {
+                        specMag *= smoothstep(0.0, 24.0, (float)note);
+                    }
+                }
+                else
+                {
+                    float sum = 0.0;
+                    float peakBin = 0.0;
+                    int count = 0;
+                    [loop]
+                    for (int k = i0; k <= i1 && count < 24; k++)
+                    {
+                        float v = _Samples0L[k];
+                        sum += v;
+                        peakBin = max(peakBin, v);
+                        count++;
+                    }
+                    specMag = lerp(sum / max(1, count), peakBin, 0.5);
+                }
+
+                float magPhase = frac(_Time.y * (1.0 + note * 0.05)) * UNITY_TWO_PI - UNITY_PI;
+                float mag = specMag * incomingGain * AUDIOLINK_BASE_AMPLITUDE * _Gain * 1.5;
 
                 // Treble compensation
                 mag *= (lut[min(note, 239)] * AUDIOLINK_TREBLE_CORRECTION + 1);
@@ -219,31 +236,21 @@ Shader "AudioLink/Internal/AudioLink"
             Name "Pass2WaveformData"
             CGPROGRAM
 
-            float ReadLeft( int sample )
+            float SynthesizeWave(int sample)
             {
-                if( sample < 1023 )
-                    return _Samples0L[sample];
-                else if( sample < 2046 )
-                    return _Samples1L[sample-1023];
-                else if( sample < 3069 )
-                    return _Samples2L[sample-2046];
-                else if( sample < 4092 )
-                    return _Samples3L[sample-3069];
-                else
-                    return 0.;
-            }
-            float ReadRight( int sample )
-            {
-                if( sample < 1023 )
-                    return _Samples0R[sample];
-                else if( sample < 2046 )
-                    return _Samples1R[sample-1023];
-                else if( sample < 3069 )
-                    return _Samples2R[sample-2046];
-                else if( sample < 4092 )
-                    return _Samples3R[sample-3069];
-                else
-                    return 0.;
+                float t = (float)sample / 48000.0;
+                float w = 0.0;
+                [unroll]
+                for (int m = 0; m < 24; m++)
+                {
+                    float n = m * 9.0 + 24.0;
+                    float f = AUDIOLINK_BOTTOM_FREQUENCY * exp2(n / 24.0);
+                    int b = clamp((int)(f / 23.4375 + 0.5), 1, 600);
+                    float amp = (_Samples0L[b - 1] + _Samples0L[b] * 2.0 + _Samples0L[b + 1]) * 0.5;
+                    float phase = m * 2.39996 + _Time.y * (11.0 + m * 2.3);
+                    w += amp * sin(UNITY_TWO_PI * f * t + phase);
+                }
+                return w * 1.5;
             }
 
             float4 frag (v2f_customrendertexture IN) : SV_Target
@@ -267,28 +274,17 @@ Shader "AudioLink/Internal/AudioLink"
                 float4 ret = 0; // [ downsampled 24k mono, native 48k mono, down sampled to 12k mono, difference between left and right at 24k]
                 if( frame < 2046 )
                 {
-                    ret.x = (
-                            ReadLeft(frame * 2 + 0) + ReadRight(frame * 2 + 0) +
-                            ReadLeft(frame * 2 + 1) + ReadRight(frame * 2 + 1) ) / 4.;
+                    ret.x = SynthesizeWave(frame * 2);
                 }
                 if( frame < 4092 )
                 {
-                    ret.y = ( ReadLeft(frame) + ReadRight(frame) ) / 2.;
+                    ret.y = SynthesizeWave(frame);
                 }
                 if( frame < 1023 )
                 {
-                    ret.z = (
-                            ReadLeft(frame * 4 + 0) + ReadRight(frame * 4 + 0) +
-                            ReadLeft(frame * 4 + 1) + ReadRight(frame * 4 + 1) +
-                            ReadLeft(frame * 4 + 2) + ReadRight(frame * 4 + 2) +
-                            ReadLeft(frame * 4 + 3) + ReadRight(frame * 4 + 3) ) / 8.;
+                    ret.z = SynthesizeWave(frame * 4);
                 }
-                if( frame < 2046 )
-                {
-                    ret.w = (
-                            ReadLeft(frame * 2 + 0) - ReadRight(frame * 2 + 0) +
-                            ReadLeft(frame * 2 + 1) - ReadRight(frame * 2 + 1) ) / 4.;
-                }
+                ret.w = 0.;
 
                 return clamp( ret * incomingGain, -_WaveInClampValue, _WaveInClampValue );
             }
